@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{{ app_name }}</title>
+    <style>
+      :root {
+        color-scheme: light;
+        font-family: Arial, "Microsoft YaHei", sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        background: #f4f6f8;
+        color: #1f2937;
+      }
+
+      .container {
+        width: min(960px, calc(100vw - 32px));
+        margin: 32px auto;
+      }
+
+      .panel {
+        background: #ffffff;
+        border: 1px solid #e5e7eb;
+        border-radius: 8px;
+        padding: 20px;
+        margin-bottom: 16px;
+      }
+
+      h1,
+      h2 {
+        margin: 0 0 12px;
+      }
+
+      h1 {
+        font-size: 28px;
+      }
+
+      h2 {
+        font-size: 18px;
+      }
+
+      p {
+        margin: 0 0 12px;
+        line-height: 1.6;
+      }
+
+      form {
+        display: grid;
+        gap: 12px;
+      }
+
+      input[type="file"],
+      textarea {
+        width: 100%;
+        border: 1px solid #d1d5db;
+        border-radius: 6px;
+        background: #ffffff;
+        color: #111827;
+        font: inherit;
+      }
+
+      input[type="file"] {
+        padding: 10px;
+      }
+
+      textarea {
+        min-height: 96px;
+        padding: 12px;
+        resize: vertical;
+      }
+
+      button {
+        justify-self: start;
+        min-height: 38px;
+        padding: 8px 16px;
+        border: 0;
+        border-radius: 6px;
+        background: #2563eb;
+        color: #ffffff;
+        cursor: pointer;
+        font-size: 14px;
+      }
+
+      button:disabled {
+        cursor: not-allowed;
+        background: #93c5fd;
+      }
+
+      .hint {
+        color: #4b5563;
+        font-size: 14px;
+      }
+
+      .status {
+        display: grid;
+        gap: 8px;
+        margin-top: 12px;
+      }
+
+      .status-item,
+      .citation {
+        border: 1px solid #e5e7eb;
+        border-radius: 6px;
+        padding: 12px;
+        background: #f9fafb;
+        line-height: 1.55;
+      }
+
+      .ok {
+        color: #047857;
+        font-weight: 700;
+      }
+
+      .fail {
+        color: #b91c1c;
+        font-weight: 700;
+      }
+
+      .answer {
+        white-space: pre-wrap;
+        line-height: 1.7;
+      }
+
+      .citations {
+        display: grid;
+        gap: 10px;
+        margin-top: 12px;
+      }
+
+      .quote {
+        margin-top: 8px;
+        color: #374151;
+        white-space: pre-wrap;
+      }
+
+      .meta {
+        color: #4b5563;
+        font-size: 14px;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <main class="container">
+      <section class="panel">
+        <h1>{{ app_name }}</h1>
+        <p>上传个人笔记后，系统会解析文本、切分段落并重建本地检索索引。随后可以基于已上传笔记提问。</p>
+        <p class="hint">当前支持 txt、md、pdf。扫描版 PDF 暂不支持 OCR。</p>
+      </section>
+
+      <section class="panel">
+        <h2>1. 上传笔记</h2>
+        <form id="upload-form">
+          <input id="files" name="files" type="file" multiple required />
+          <button id="upload-button" type="submit">上传并建立索引</button>
+        </form>
+        <div id="workflow-status" class="status" hidden></div>
+      </section>
+
+      <section class="panel">
+        <h2>2. 基于笔记提问</h2>
+        <form id="ask-form">
+          <textarea id="question" placeholder="请输入你的问题" required></textarea>
+          <button id="ask-button" type="submit">提问</button>
+        </form>
+        <div id="answer-panel" class="status" hidden></div>
+      </section>
+    </main>
+
+    <script>
+      const uploadForm = document.getElementById("upload-form");
+      const fileInput = document.getElementById("files");
+      const uploadButton = document.getElementById("upload-button");
+      const workflowStatus = document.getElementById("workflow-status");
+      const askForm = document.getElementById("ask-form");
+      const questionInput = document.getElementById("question");
+      const askButton = document.getElementById("ask-button");
+      const answerPanel = document.getElementById("answer-panel");
+
+      function escapeHtml(value) {
+        return String(value)
+          .replaceAll("&", "&amp;")
+          .replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;")
+          .replaceAll('"', "&quot;")
+          .replaceAll("'", "&#039;");
+      }
+
+      function setWorkflowStatus(items) {
+        workflowStatus.innerHTML = items
+          .map((item) => `<div class="status-item">${item}</div>`)
+          .join("");
+        workflowStatus.hidden = false;
+      }
+
+      async function postJson(url, body) {
+        const response = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+          throw new Error(data.detail || `请求失败：${url}`);
+        }
+        return data;
+      }
+
+      uploadForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+
+        if (!fileInput.files.length) {
+          setWorkflowStatus(["<span class='fail'>请先选择至少一个文件。</span>"]);
+          return;
+        }
+
+        uploadButton.disabled = true;
+        uploadButton.textContent = "处理中...";
+        setWorkflowStatus(["正在上传文件..."]);
+
+        try {
+          const formData = new FormData();
+          for (const file of fileInput.files) {
+            formData.append("files", file);
+          }
+
+          const uploadResponse = await fetch("/api/upload", {
+            method: "POST",
+            body: formData,
+          });
+          const uploadData = await uploadResponse.json();
+          if (!uploadResponse.ok) {
+            throw new Error(uploadData.detail || "上传失败");
+          }
+
+          const uploadedIds = uploadData.results
+            .filter((item) => item.success && item.document_id !== null)
+            .map((item) => item.document_id);
+
+          const uploadSummary = `上传完成：成功 ${uploadData.success_count} 个，失败 ${uploadData.failed_count} 个。`;
+          if (!uploadedIds.length) {
+            setWorkflowStatus([
+              `<span class="fail">${escapeHtml(uploadSummary)}</span>`,
+              "没有可处理的文档，请检查文件格式。",
+            ]);
+            return;
+          }
+
+          setWorkflowStatus([
+            `<span class="ok">${escapeHtml(uploadSummary)}</span>`,
+            "正在解析并切分文档...",
+          ]);
+
+          const processData = await postJson("/api/process", {
+            document_ids: uploadedIds,
+          });
+          const processedCount = processData.results.filter(
+            (item) => item.parse_success && item.chunk_success
+          ).length;
+          const chunkCount = processData.results.reduce(
+            (sum, item) => sum + item.chunk_count,
+            0
+          );
+
+          setWorkflowStatus([
+            `<span class="ok">${escapeHtml(uploadSummary)}</span>`,
+            `<span class="ok">文档处理完成：${processedCount}/${processData.results.length} 个成功，生成 ${chunkCount} 个片段。</span>`,
+            "正在重建检索索引...",
+          ]);
+
+          const indexData = await postJson("/api/index/rebuild", {});
+          setWorkflowStatus([
+            `<span class="ok">${escapeHtml(uploadSummary)}</span>`,
+            `<span class="ok">文档处理完成：${processedCount}/${processData.results.length} 个成功，生成 ${chunkCount} 个片段。</span>`,
+            `<span class="ok">索引重建完成：${indexData.indexed_chunk_count} 个片段可检索。现在可以提问。</span>`,
+          ]);
+        } catch (error) {
+          setWorkflowStatus([`<span class="fail">${escapeHtml(error.message)}</span>`]);
+        } finally {
+          uploadButton.disabled = false;
+          uploadButton.textContent = "上传并建立索引";
+        }
+      });
+
+      askForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+
+        const question = questionInput.value.trim();
+        if (!question) {
+          answerPanel.innerHTML = '<div class="status-item fail">请输入问题。</div>';
+          answerPanel.hidden = false;
+          return;
+        }
+
+        askButton.disabled = true;
+        askButton.textContent = "回答中...";
+        answerPanel.innerHTML = '<div class="status-item">正在检索证据并生成回答...</div>';
+        answerPanel.hidden = false;
+
+        try {
+          const data = await postJson("/api/ask", { question, top_k: 8 });
+          const evidenceStatus = data.enough_evidence
+            ? '<span class="ok">证据充足</span>'
+            : '<span class="fail">证据不足</span>';
+          const citations = data.citations
+            .map((citation) => {
+              const page = citation.page === null ? "无" : citation.page;
+              const paragraph = citation.paragraph || "无";
+              const score =
+                citation.score === null || citation.score === undefined
+                  ? "无"
+                  : Number(citation.score).toFixed(3);
+              return `
+                <div class="citation" id="citation-${citation.id}">
+                  <div><strong>[${citation.id}] ${escapeHtml(citation.document)}</strong></div>
+                  <div class="meta">页码：${page} | 段落：${escapeHtml(paragraph)} | 相似度：${score}</div>
+                  <div class="quote">${escapeHtml(citation.quote)}</div>
+                </div>
+              `;
+            })
+            .join("");
+
+          answerPanel.innerHTML = `
+            <div class="status-item">
+              <div>${evidenceStatus} | message: ${escapeHtml(data.message)}</div>
+              <div class="answer">${escapeHtml(data.answer)}</div>
+            </div>
+            <div>
+              <h2>引用证据</h2>
+              <div class="citations">${citations || '<div class="status-item">没有返回引用。</div>'}</div>
+            </div>
+          `;
+        } catch (error) {
+          answerPanel.innerHTML = `<div class="status-item fail">${escapeHtml(error.message)}</div>`;
+        } finally {
+          askButton.disabled = false;
+          askButton.textContent = "提问";
+        }
+      });
+    </script>
+  </body>
+</html>
